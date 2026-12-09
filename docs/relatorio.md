@@ -82,7 +82,62 @@ O script `04_dados.sql` cria 5 recursos, 10 salas, 50 usuários e cerca de 14 mi
 4. **CTE:** quantidade de reservas por dia da semana.
 5. **Window function:** ranking das salas mais ocupadas em cada mês, com `RANK() OVER (PARTITION BY mes ORDER BY taxa DESC)`. O `PARTITION BY` faz o ranking recomeçar a cada mês.
 
-## 7. Segurança (`05_seguranca.sql`)
+## 7. Índices (`07_indices.sql`)
+
+Foram criados índices em duas chaves estrangeiras usadas em buscas (o PostgreSQL não cria índice automaticamente para FK):
+
+```sql
+CREATE INDEX idx_reserva_usuario ON reserva (usuario_id);
+CREATE INDEX idx_log_reserva ON log_reserva (reserva_id);
+```
+
+**Consulta 1:** `SELECT * FROM reserva WHERE usuario_id = 7;`
+
+Antes:
+```
+Seq Scan on reserva  (cost=0.00..328.68 rows=267 width=50) (actual time=0.007..0.663 rows=267 loops=1)
+  Filter: (usuario_id = 7)
+  Rows Removed by Filter: 14107
+Execution Time: 0.708 ms
+```
+Depois:
+```
+Bitmap Heap Scan on reserva  (cost=6.35..162.20 rows=267 width=50) (actual time=0.030..0.156 rows=267 loops=1)
+  ->  Bitmap Index Scan on idx_reserva_usuario  (cost=0.00..6.29 rows=267 width=0)
+        Index Cond: (usuario_id = 7)
+Execution Time: 0.180 ms
+```
+
+**Consulta 2:** `SELECT * FROM log_reserva WHERE reserva_id = 500;`
+
+Antes:
+```
+Seq Scan on log_reserva  (cost=0.00..314.68 rows=1 width=42) (actual time=0.029..0.665 rows=1 loops=1)
+  Filter: (reserva_id = 500)
+  Rows Removed by Filter: 14373
+Execution Time: 0.670 ms
+```
+Depois:
+```
+Index Scan using idx_log_reserva on log_reserva  (cost=0.29..8.30 rows=1 width=42) (actual time=0.014..0.015 rows=1 loops=1)
+  Index Cond: (reserva_id = 500)
+Execution Time: 0.022 ms
+```
+
+**Análise:** sem índice o banco lê a tabela inteira (Seq Scan) e descarta mais de 14 mil linhas. Com índice ele vai direto nas linhas certas. A consulta 1 caiu de 0,708 ms para 0,180 ms e a consulta 2 de 0,670 ms para 0,022 ms. O ganho da consulta 2 é maior porque ela retorna só uma linha. Na consulta 1 o banco usou Bitmap Scan porque são 267 linhas espalhadas pela tabela. Com uma tabela maior a diferença seria bem maior, já que o Seq Scan cresce junto com a tabela.
+
+## 8. Concorrência (`08_concorrencia.sql`)
+
+Teste com dois terminais conectados como `app_reservas`:
+
+1. Sessão 1: `BEGIN;` e reserva a sala 5 das 14h às 16h (sem COMMIT).
+2. Sessão 2: `BEGIN;` e tenta reservar a sala 5 das 15h às 17h. A sessão fica travada esperando.
+3. Sessão 1: `COMMIT;`
+4. Sessão 2 destrava e recebe: `Conflito de horário: a sala já está reservada nesse período.`
+
+No teste a sessão 2 ficou esperando cerca de 2 segundos, até o COMMIT da sessão 1. Isso acontece porque o EXCLUDE usa um índice: quando a sessão 2 tenta inserir um período que bate com uma linha ainda não confirmada, o banco espera a outra transação terminar. Se a sessão 1 der ROLLBACK, a sessão 2 consegue reservar.
+
+## 9. Segurança (`05_seguranca.sql`)
 
 A role `app_reservas` só tem `EXECUTE` nas funções e `SELECT` nas views. Não recebeu nenhuma permissão nas tabelas. Como o PostgreSQL dá permissão de execução para todos em funções novas, foi feito um `REVOKE ... FROM PUBLIC` antes.
 
